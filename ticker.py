@@ -500,6 +500,15 @@ class Feed:
                 self.snapshot = data
             if data.get("enabled") is False:
                 self.stop = True
+        except urllib.error.HTTPError as error:
+            # 401/403 means the host is up but did not admit this request, which is
+            # what a DSH release tightening route authentication looks like. Keep
+            # polling with the last snapshot so a fixed plugin recovers by itself
+            # instead of the pill quitting after eight failed reads.
+            if error.code not in (401, 403):
+                self.failures += 1
+                if self.failures >= 8:
+                    self.stop = True
         except Exception:
             self.failures += 1
             # The host is gone (app closed, plugin removed): let the pill die too.

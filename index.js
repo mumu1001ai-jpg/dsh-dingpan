@@ -42,11 +42,12 @@ const TRANSPORT_RETRY_MS = 150;
  * snapshot (one code per request), with Eastmoney as the fallback there.
  */
 const SOURCE_ORDER = {
-  mainland: ['tencent', 'eastmoney'],
-  HK: ['ifzq', 'eastmoney'],
-  US: ['cnbc'],
+  mainland: ['tencent', 'eastmoney', 'sina'],
+  HK: ['ifzq', 'eastmoney', 'sina'],
+  US: ['cnbc', 'sina'],
   KR: ['eastmoney', 'tencent'],
-  A50: ['eastmoney'],
+  A50: ['eastmoney', 'sina'],
+  FUT: ['sina'],
 };
 const HISTORY_ORDER = ['tencent', 'eastmoney'];
 /** Eastmoney market ids for US venues, used only for daily history. */
@@ -56,6 +57,29 @@ const usVenues = new Map();
 /** FTSE China A50 cash index (100.XIN9); futures 104.CN00Y kept as a fallback. */
 const A50_SECIDS = ['100.XIN9', '104.CN00Y', '101.CN00Y'];
 let a50Secid = A50_SECIDS[0];
+
+/**
+ * CME index futures on the watchlist, keyed by their short code. Sina's `hf_*`
+ * feed is the first choice: one request covers every market and the Host can
+ * read its GB18030 body directly (the shared web fetch rejects JS content types).
+ */
+const FUTURES = {
+  NQ: { secid: '103.NQ00Y', sina: 'hf_NQ', name: '纳指期货', nameEn: 'Nasdaq futures' },
+  ES: { secid: '103.ES00Y', sina: 'hf_ES', name: '标普500期货', nameEn: 'S&P 500 futures' },
+  YM: { secid: '103.YM00Y', sina: 'hf_YM', name: '道指期货', nameEn: 'Dow futures' },
+};
+/** Inputs that map to a futures code. `ES` and `YM` stay US tickers on purpose. */
+const FUTURE_ALIAS = {
+  NQ: 'NQ', NQ00Y: 'NQ', NASDAQ: 'NQ', NASDAQ100: 'NQ', NDX: 'NQ',
+  ES00Y: 'ES', SPX500: 'ES', SP500: 'ES',
+  YM00Y: 'YM', DJIA: 'YM', DOW: 'YM',
+};
+const SINA_QUOTE_URL = 'https://hq.sinajs.cn/list=';
+const SINA_A50_SYMBOL = 'hf_CHA50CFD';
+const SINA_FUTURES_KLINE = 'https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_=/GlobalFuturesService.getGlobalFuturesDailyKLine';
+const SINA_REFERER = 'https://finance.sina.com.cn';
+const SINA_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+const SINA_TIMEOUT_MS = 8_000;
 
 /**
  * Eastmoney blips for seconds at a time. Remember the last good read per row so a
@@ -220,6 +244,22 @@ const WORLD_ZONES = {
 
 export const inject = ['webServer', 'web'];
 
+/**
+ * Admission policy for the taskbar control route.
+ *
+ * DSH 0.3 guards every plugin route with the browser session unless it says
+ * otherwise. The pill is a local Python process: it sends no `Origin` header,
+ * while a browser fetch or form POST always does. A missing Origin therefore
+ * identifies the pill; anything browser-shaped keeps the default check.
+ * @param request - admission facts for one request.
+ * @returns the auth policy the web server applies to this request.
+ */
+function pillOnly(request) {
+  const headers = request?.headers;
+  const origin = typeof headers?.get === 'function' ? headers.get('origin') : headers?.origin;
+  return origin ? 'required' : 'anonymous';
+}
+
 export function apply(ctx) {
   const cache = new Map();
   const ticker = createTicker(ctx);
@@ -240,6 +280,10 @@ export function apply(ctx) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: TICKER_DATA_PATH,
+      // DSH 0.3 requires a live browser Peer by default. The taskbar pill is a
+      // separate Python process with no cookie, so its read-only feed must stay
+      // anonymous or the pill dies after eight failed polls.
+      auth: 'anonymous',
       handler: (req, res) => handleTickerData(ticker, req, res),
     }),
     'stock-watch: taskbar ticker feed',
@@ -249,6 +293,10 @@ export function apply(ctx) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: TICKER_CONTROL_PATH,
+      // Same client, but this route can start a process: keep browser pages
+      // (which always send Origin) behind the session check, and admit only the
+      // local process that has no Origin header.
+      auth: pillOnly,
       handler: (req, res) => handleTickerControl(ticker, req, res),
     }),
     'stock-watch: taskbar ticker control',
@@ -1266,9 +1314,30 @@ function createTicker(ctx) {
       if (state.index >= codes.length) state.index = 0;
       state.cache = null;
     },
-    enable(codes) {
+    /**
+     * Pin the pill to the code the panel currently has selected.
+     * @param code - watchlist key such as `US.SNDK` or `FUT.NQ`.
+     * @returns whether that code is in the current pill list.
+     */
+    select(code) {
+      const entries = parseCodes(Array.isArray(state.codes) ? state.codes.join(',') : '').codes;
+      const index = entries.findIndex((entry) => codeKey(entry.market, entry.code) === code);
+      if (index < 0) return false;
+      state.index = index;
+      state.cache = null;
+      return true;
+    },
+    /**
+     * Start the pill, optionally on a chosen position instead of the one it kept
+     * from an earlier session (`index` comes from the panel's selected card).
+     */
+    enable(codes, index) {
       state.codes = codes;
-      if (state.index >= codes.length) state.index = 0;
+      if (Number.isFinite(index)) {
+        state.index = codes.length === 0 ? 0 : Math.min(Math.max(0, Math.trunc(index)), codes.length - 1);
+      } else if (state.index >= codes.length) {
+        state.index = 0;
+      }
       state.enabled = true;
       state.cache = null;
       startChild();
@@ -1324,10 +1393,20 @@ async function handleTickerControl(ticker, req, res) {
   }
 
   const codes = normalizeCodeList(body?.codes);
-  if (body?.action === 'on') ticker.enable(codes);
-  else if (body?.action === 'off') ticker.disable();
+  if (body?.action === 'on') {
+    // The panel sends the position of its selected card so the pill starts there
+    // instead of on whatever stock it showed last time.
+    const index = Number(body?.index);
+    ticker.enable(codes, Number.isFinite(index) ? index : undefined);
+  } else if (body?.action === 'off') ticker.disable();
   else if (body?.action === 'codes') ticker.setCodes(codes);
-  else if (body?.action === 'step') ticker.step(Number(body?.delta) >= 0 ? 1 : -1);
+  else if (body?.action === 'select') {
+    // Follow the panel: switching cards while the pill runs moves it to that stock.
+    if (!ticker.select(typeof body?.code === 'string' ? body.code : '')) {
+      sendJson(res, 200, { ok: false, code: body?.code ?? null, error: 'not_pinned' });
+      return;
+    }
+  } else if (body?.action === 'step') ticker.step(Number(body?.delta) >= 0 ? 1 : -1);
   else {
     sendJson(res, 400, { error: 'unknown_action' });
     return;
@@ -1337,7 +1416,7 @@ async function handleTickerControl(ticker, req, res) {
     ok: true,
     enabled: ticker.state.enabled,
     running: Boolean(ticker.state.child),
-    codes,
+    codes: ticker.state.codes,
     index: ticker.state.index,
     error: ticker.state.error ?? null,
   });
@@ -1420,7 +1499,9 @@ async function collect(ctx, cache, codes) {
     let historyError = null;
     let historySource = null;
 
-    const order = ['US', 'KR', 'A50'].includes(entry.market) ? ['eastmoney'] : HISTORY_ORDER;
+    const order = entry.market === 'FUT'
+      ? ['sina']
+      : (['US', 'KR', 'A50'].includes(entry.market) ? ['eastmoney'] : HISTORY_ORDER);
     for (const source of order) {
       try {
         history = await loadBars(ctx, cache, source, entry);
@@ -1490,6 +1571,7 @@ function marketGroup(market) {
   if (market === 'US') return 'US';
   if (market === 'KR') return 'KR';
   if (market === 'A50') return 'A50';
+  if (market === 'FUT') return 'FUT';
   return 'mainland';
 }
 
@@ -1536,6 +1618,8 @@ async function loadQuotes(ctx, codes) {
 }
 
 function loadQuotesWith(source, ctx, entries) {
+  // Sina covers every market through one request, so it bypasses the per-market loaders.
+  if (source === 'sina') return loadQuotesFromSina(ctx, entries);
   if (entries[0]?.market === 'A50') return loadQuotesA50(ctx, entries);
   if (source === 'ifzq') return loadQuotesFromIfzq(ctx, entries);
   if (source === 'eastmoney') return loadQuotesFromEastmoney(ctx, entries);
@@ -1686,6 +1770,178 @@ async function loadQuotesFromCnbc(ctx, codes) {
     });
   }
 
+  return map;
+}
+
+/**
+ * Sina Finance quote feed (`hq.sinajs.cn`).
+ *
+ * The response is a GB18030 JavaScript payload blocked by the shared web fetch
+ * (its content type is `application/javascript`), so this one source uses the
+ * host's own fetch and decodes the bytes explicitly. One request covers every
+ * market: mainland `sh/sz/bj`, Hong Kong `hk`, US `gb_` and futures `hf_`.
+ */
+function sinaSymbol(entry) {
+  if (entry.market === 'FUT') return FUTURES[entry.code]?.sina ?? null;
+  if (entry.market === 'A50') return SINA_A50_SYMBOL;
+  if (entry.market === 'HK') return `hk${entry.code}`;
+  if (entry.market === 'US') return `gb_${entry.code.toLowerCase()}`;
+  if (entry.market === 'SH' || entry.market === 'SZ' || entry.market === 'BJ') {
+    return `${entry.market.toLowerCase()}${entry.code}`;
+  }
+  return null;
+}
+
+async function fetchSinaText(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SINA_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      headers: { Referer: SINA_REFERER, 'User-Agent': SINA_USER_AGENT },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw codedError('upstream_error', `Sina Finance returned HTTP ${response.status}.`);
+    const buffer = await response.arrayBuffer();
+    return new TextDecoder('gb18030').decode(buffer);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Sina stamps US quotes in New York wall time; turn that into a real instant. */
+function newYorkIso(raw) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/.exec(String(raw ?? '').trim());
+  if (!match) return null;
+  const naive = new Date(`${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}Z`);
+  let suffix = '-05:00';
+  try {
+    const name = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', timeZoneName: 'longOffset' })
+      .formatToParts(naive)
+      .find((part) => part.type === 'timeZoneName')?.value ?? 'GMT-05:00';
+    suffix = name.replace('GMT', '') || '+00:00';
+  } catch {
+    // Unknown zone data: keep the standard offset.
+  }
+  return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}${suffix}`;
+}
+
+function parseSinaQuote(entry, raw) {
+  const fields = raw.split(',');
+  const quote = {
+    secid: entry.secid,
+    code: entry.code,
+    name: null,
+    price: null,
+    change: null,
+    changePct: null,
+    open: null,
+    high: null,
+    low: null,
+    volume: null,
+    amount: null,
+    turnover: null,
+    pe: null,
+    prevClose: null,
+    quoteTime: null,
+    extended: null,
+  };
+
+  if (entry.market === 'HK') {
+    if (fields.length < 19) return null;
+    quote.name = fields[1] || fields[0] || null;
+    quote.open = num(fields[2]);
+    quote.prevClose = num(fields[3]);
+    quote.high = num(fields[4]);
+    quote.low = num(fields[5]);
+    quote.price = num(fields[6]);
+    quote.change = num(fields[7]);
+    quote.changePct = num(fields[8]);
+    quote.amount = num(fields[11]);
+    quote.volume = num(fields[12]);
+    const stamp = `${String(fields[17] ?? '').replace(/\//g, '-')}T${fields[18] ?? '00:00'}:00+08:00`;
+    quote.quoteTime = Number.isNaN(new Date(stamp).getTime()) ? null : stamp;
+    return quote;
+  }
+
+  if (entry.market === 'US') {
+    if (fields.length < 11) return null;
+    quote.name = fields[0] || null;
+    quote.price = num(fields[1]);
+    quote.changePct = num(fields[2]);
+    quote.quoteTime = newYorkIso(fields[3]);
+    quote.change = num(fields[4]);
+    quote.open = num(fields[5]);
+    quote.high = num(fields[6]);
+    quote.low = num(fields[7]);
+    quote.volume = num(fields[10]);
+    quote.prevClose = quote.price != null && quote.change != null ? quote.price - quote.change : null;
+    return quote;
+  }
+
+  if (entry.market === 'FUT' || entry.market === 'A50') {
+    // hf_ layout: last, bid, ask, high, low, time, prevClose, open, ...
+    if (fields.length < 13) return null;
+    quote.name = entry.market === 'FUT'
+      ? (FUTURES[entry.code]?.name ?? fields[13] ?? entry.code)
+      : (fields[13] || 'A50期货');
+    quote.price = num(fields[0]);
+    quote.high = num(fields[4]);
+    quote.low = num(fields[5]);
+    quote.prevClose = num(fields[7]);
+    quote.open = num(fields[8]);
+    if (quote.price != null && quote.prevClose) {
+      quote.change = quote.price - quote.prevClose;
+      quote.changePct = (quote.change / quote.prevClose) * 100;
+    }
+    const stamp = `${fields[12] ?? ''}T${fields[6] ?? '00:00:00'}+08:00`;
+    quote.quoteTime = Number.isNaN(new Date(stamp).getTime()) ? null : stamp;
+    return quote;
+  }
+
+  // Mainland A-share / ETF / index: name, open, prevClose, last, high, low, bid, ask, volume, amount, ...
+  if (fields.length < 32) return null;
+  quote.name = fields[0] || null;
+  quote.open = num(fields[1]);
+  quote.prevClose = num(fields[2]);
+  quote.price = num(fields[3]);
+  quote.high = num(fields[4]);
+  quote.low = num(fields[5]);
+  quote.volume = scale(num(fields[8]), 100);
+  quote.amount = num(fields[9]);
+  if (quote.price != null && quote.prevClose) {
+    quote.change = quote.price - quote.prevClose;
+    quote.changePct = (quote.change / quote.prevClose) * 100;
+  }
+  const stamp = `${fields[30] ?? ''}T${fields[31] ?? '00:00:00'}+08:00`;
+  quote.quoteTime = Number.isNaN(new Date(stamp).getTime()) ? null : stamp;
+  return quote;
+}
+
+async function loadQuotesFromSina(ctx, entries) {
+  const map = new Map();
+  const wanted = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    const symbol = sinaSymbol(entry);
+    if (!symbol || seen.has(symbol)) continue;
+    seen.add(symbol);
+    wanted.push({ entry, symbol });
+  }
+  if (wanted.length === 0) return map;
+
+  const text = await fetchSinaText(`${SINA_QUOTE_URL}${wanted.map((item) => item.symbol).join(',')}`);
+  const payloads = new Map();
+  for (const line of text.split(';')) {
+    const match = /hq_str_([A-Za-z0-9_]+)="([^"]*)"/.exec(line);
+    if (match) payloads.set(match[1], match[2]);
+  }
+
+  for (const item of wanted) {
+    const raw = payloads.get(item.symbol);
+    if (!raw || raw.trim() === '') continue;
+    const quote = parseSinaQuote(item.entry, raw);
+    if (quote) map.set(item.entry.secid, quote);
+  }
   return map;
 }
 
@@ -1861,6 +2117,7 @@ function secidFor(market, code) {
   if (market === 'HK') return `116.${code}`;
   if (market === 'KR') return `177.${code}`;
   if (market === 'A50') return a50Secid;
+  if (market === 'FUT') return FUTURES[code]?.secid ?? null;
   if (market === 'US') {
     return `${US_MARKET_IDS[usVenues.get(code)] ?? 105}.${code}`;
   }
@@ -1871,6 +2128,7 @@ function secidFor(market, code) {
  * ticker from swallowing the market prefix when it is parsed back). */
 function codeKey(market, code) {
   if (market === 'A50') return 'A50';
+  if (market === 'FUT') return `FUT.${code}`;
   return market === 'US' ? `US.${code}` : `${market}${code}`;
 }
 
@@ -1887,6 +2145,9 @@ function tencentSymbol(entry) {
 }
 
 async function loadBars(ctx, cache, source, entry, period = 'day') {
+  if (entry.market === 'FUT') {
+    return loadKlineFromSinaFutures(ctx, cache, entry, period);
+  }
   if (entry.market === 'US') {
     // Daily history comes from Eastmoney under the venue's market id; the quote
     // itself already arrived from CNBC.
@@ -2077,6 +2338,71 @@ async function loadKlineFromTencent(ctx, cache, entry, period = 'day') {
       code: entry.code,
       market: entry.market,
       name: node?.qt?.[symbol]?.[1] || entry.code,
+      bars,
+    };
+    cache.set(key, { expiresAt: now + HISTORY_TTL_MS, value });
+    return value;
+  } catch (error) {
+    // A transient upstream failure should not blank a chart we already have.
+    if (hit?.value) return hit.value;
+    cache.delete(key);
+    throw error;
+  }
+}
+
+function withBarChange(bars) {
+  let previous = null;
+  return bars.map((bar) => {
+    const change = previous != null ? bar.close - previous : null;
+    const changePct = previous ? (change / previous) * 100 : null;
+    previous = bar.close;
+    return { ...bar, amount: null, amplitude: null, change, changePct, turnover: null };
+  });
+}
+
+/**
+ * CME index futures history. Sina serves the whole daily series as JSONP; weekly
+ * and monthly windows are folded from those bars because the feed is daily-only.
+ */
+async function loadKlineFromSinaFutures(ctx, cache, entry, period = 'day') {
+  const config = KLINE_PERIODS[period] ?? KLINE_PERIODS.day;
+  const key = `sina-fut:${entry.secid}:${period}`;
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit && hit.expiresAt > now) return hit.value;
+
+  const symbol = FUTURES[entry.code]?.sina?.replace('hf_', '') ?? null;
+  if (!symbol) throw codedError('not_found', 'No futures history exists for this code.');
+
+  try {
+    const text = await fetchSinaText(`${SINA_FUTURES_KLINE}?symbol=${encodeURIComponent(symbol)}`);
+    const start = text.indexOf('([');
+    const end = text.lastIndexOf('])');
+    if (start < 0 || end <= start) throw codedError('not_found', 'No futures bars were returned.');
+    // The feed wraps a bare array of row objects: `var _=([{...},{...}]);`
+    const rows = JSON.parse(`[${text.slice(start + 2, end)}]`);
+    if (!Array.isArray(rows) || rows.length === 0) throw codedError('not_found', 'No futures bars were returned.');
+
+    let bars = rows
+      .map((row) => ({
+        date: String(row.date ?? ''),
+        open: num(row.open),
+        high: num(row.high),
+        low: num(row.low),
+        close: num(row.close),
+        volume: num(row.volume),
+      }))
+      .filter((bar) => bar.date && bar.close != null && bar.high != null && bar.low != null);
+
+    if (bars.length === 0) throw codedError('not_found', 'No usable futures bars were returned.');
+    // Weekly and monthly windows are folded from the daily series the feed provides.
+    bars = period === 'week' || period === 'month' ? aggregateBars(bars, period) : withBarChange(bars);
+    bars = bars.slice(-config.bars);
+
+    const value = {
+      code: entry.code,
+      market: entry.market,
+      name: FUTURES[entry.code]?.name ?? entry.code,
       bars,
     };
     cache.set(key, { expiresAt: now + HISTORY_TTL_MS, value });
@@ -2321,6 +2647,12 @@ function normalizeCode(raw) {
   } else if ((match = /^(A50|CN00Y|FTSEA50|A50QH)$/.exec(value))) {
     market = 'A50';
     digits = 'A50';
+  } else if ((match = /^FUT[.:](NQ|ES|YM)$/.exec(value))) {
+    market = 'FUT';
+    digits = match[1];
+  } else if ((match = /^(NQ|NQ00Y|NASDAQ|NASDAQ100|NDX|ES00Y|SPX500|SP500|YM00Y|DJIA|DOW)$/.exec(value))) {
+    market = 'FUT';
+    digits = FUTURE_ALIAS[match[1]];
   } else if ((match = /^US[.:]([A-Z][A-Z0-9]{0,5})$/.exec(value))) {
     market = 'US';
     digits = match[1];

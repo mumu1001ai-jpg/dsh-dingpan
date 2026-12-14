@@ -4,9 +4,11 @@
 
 | 渠道 | 地址 | 版本 |
 | --- | --- | --- |
-| npm | https://www.npmjs.com/package/dsh-dingpan | 1.1.1（2026-11-26 发布，含暗盘页签） |
-| GitHub | https://github.com/mumu1001ai-jpg/dsh-dingpan | main @ 1.1.1 |
+| npm | https://www.npmjs.com/package/dsh-dingpan | 1.2.2（2026-12-14 发布：新浪源、纳指期货、DSH 0.3 任务栏修复、胶囊跟随选中） |
+| GitHub | https://github.com/mumu1001ai-jpg/dsh-dingpan | main @ 1.2.2 |
 | awesome-dsh-plugin | PR #16091 已合并 | 1.1.x 描述更新分支 `update-dsh-dingpan-darkpool` 已推送，待开 PR |
+
+- 1.2.x 变更：新增新浪财经行情源（A 股 / 港股 / 美股 / A50 兜底，纳指期货主源）、自选支持 `NQ` / `FUT.ES` / `FUT.YM` 指数期货与日/周/月 K、夜盘（隔夜 ATS）价格并显示为「夜盘」、DSH 0.3 路由鉴权导致的胶囊失效修复（feed 匿名 + 控制路由只放行无 Origin 的本地进程）、开启任务栏时钉住当前选中股票并在面板切换时跟随。
 
 - npm 账号：`mumu1001ai`；Token 用 `~/Desktop/npm.txt`（granular，勾了 Bypass 2FA），写进包目录的 `.npmrc` 后 `pnpm publish --no-git-checks`，**跑完删掉 `.npmrc`**。
 - 发布后注册表会先返回 `Your package is being processed and may take a few minutes to become available.`，这段时间内再发同版本会报 `409 Cannot publish over previously staged version`，**不要急着换版本号**，等 1–20 分钟再看 `https://registry.npmjs.org/<pkg>` 的 versions 是否出现。

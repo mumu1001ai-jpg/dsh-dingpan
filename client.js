@@ -8,8 +8,8 @@ window.__ModuleLoader__.load({
     const NS = 'stock-watch';
     const STORAGE_KEY = 'dsh.stock-watch.watchlist.v1';
     const TICKER_KEY = 'dsh.stock-watch.taskbar.v1';
-    const SEED_KEY = 'dsh.stock-watch.seeded.v3';
-    const SEED_CODES = ['US.MU', 'KR005930', 'KR000660', 'US.SNDK', 'A50'];
+    const SEED_KEY = 'dsh.stock-watch.seeded.v4';
+    const SEED_CODES = ['US.MU', 'KR005930', 'KR000660', 'US.SNDK', 'A50', 'FUT.NQ'];
     const DEFAULT_CODES = ['SH600519', 'SZ000001', 'SZ300750'];
     const MAX_CODES = 20;
     const REFRESH_MS = 30_000;
@@ -135,10 +135,10 @@ window.__ModuleLoader__.load({
       subtitle: '自选行情、趋势结构与后续涨跌情景',
       addPlaceholder: '输入代码，如 600519、00700',
       add: '添加',
-      addHint: '支持 A 股 / ETF（SH / SZ / BJ 前缀）、港股（HK 前缀，如 700）、韩股（KS 前缀，如 KS005930 三星）、美股（直接写代码，如 MU）；逗号分隔可一次添加多个。',
+      addHint: '支持 A 股 / ETF（SH / SZ / BJ 前缀）、港股（HK 前缀，如 700）、韩股（KS 前缀，如 KS005930 三星）、美股（直接写代码，如 MU）、A50，以及指数期货：NQ（纳指期货）、ES00Y（标普 500 期货）、YM00Y（道指期货）；逗号分隔可一次添加多个。',
       addEmpty: '请输入至少一个股票代码。',
       addDuplicate: '这些代码已在自选中。',
-      addError: '未识别：{codes}。请输入 6 位 A 股 / ETF、5 位港股、KS+6 位韩股或美股代码。',
+      addError: '未识别：{codes}。请输入 6 位 A 股 / ETF、5 位港股、KS+6 位韩股、美股代码、A50，或 NQ / ES00Y / YM00Y 这类期货代码。',
       addLimit: '自选最多 20 只。',
       refresh: '刷新',
       updating: '更新中',
@@ -154,6 +154,7 @@ window.__ModuleLoader__.load({
       marketAfter: '盘后',
       preMarket: '盘前',
       afterHours: '盘后',
+      nightMarket: '夜盘',
       marketWeekend: '周末休市',
       watchlist: '自选股',
       watchCount: '共 {n} 只',
@@ -368,10 +369,10 @@ window.__ModuleLoader__.load({
       subtitle: 'Watchlist quotes, trend structure, and scenarios for what comes next',
       addPlaceholder: 'Enter a code, e.g. 600519 or 00700',
       add: 'Add',
-      addHint: 'A-share / ETF (SH, SZ, BJ), Hong Kong (HK, e.g. 700), Korean (KS, e.g. KS005930) or a US ticker (e.g. MU). Add several at once with commas.',
+      addHint: 'A-share / ETF (SH, SZ, BJ), Hong Kong (HK, e.g. 700), Korean (KS, e.g. KS005930), a US ticker (e.g. MU), A50, or index futures: NQ (Nasdaq), ES00Y (S&P 500), YM00Y (Dow). Add several at once with commas.',
       addEmpty: 'Enter at least one stock code.',
       addDuplicate: 'Those codes are already on the watchlist.',
-      addError: 'Not recognized: {codes}. Enter an A-share / ETF code, a HK code, KS+6 digits, or a US ticker.',
+      addError: 'Not recognized: {codes}. Enter an A-share / ETF code, a HK code, KS+6 digits, a US ticker, A50, or a futures code such as NQ.',
       addLimit: 'The watchlist holds at most 20 stocks.',
       refresh: 'Refresh',
       updating: 'Updating',
@@ -387,6 +388,7 @@ window.__ModuleLoader__.load({
       marketAfter: 'After hours',
       preMarket: 'Pre-market',
       afterHours: 'After hours',
+      nightMarket: 'Overnight',
       marketWeekend: 'Weekend',
       watchlist: 'Watchlist',
       watchCount: '{n} stocks',
@@ -1456,6 +1458,11 @@ window.__ModuleLoader__.load({
       if ((match = /^(KS|KR)(\d{6})$/.exec(value))) return `KR${match[2]}`;
       if ((match = /^(\d{6})[.](KS|KR)$/.exec(value))) return `KR${match[1]}`;
       if ((match = /^(A50|CN00Y|FTSEA50|A50QH)$/.exec(value))) return 'A50';
+      // Index futures first: `NDX`/`NASDAQ` and the 00Y codes would otherwise pass as US tickers.
+      if ((match = /^(NQ|NQ00Y|NASDAQ|NASDAQ100|NDX)$/.exec(value))) return 'FUT.NQ';
+      if ((match = /^(ES00Y|SPX500|SP500)$/.exec(value))) return 'FUT.ES';
+      if ((match = /^(YM00Y|DJIA|DOW)$/.exec(value))) return 'FUT.YM';
+      if ((match = /^FUT[.:](NQ|ES|YM)$/.exec(value))) return `FUT.${match[1]}`;
       if ((match = /^US[.:]([A-Z][A-Z0-9]{0,5})$/.exec(value))) return `US.${match[1]}`;
       if ((match = /^([A-Z][A-Z0-9]{0,5})[.]US$/.exec(value))) return `US.${match[1]}`;
       if ((match = /^([A-Z][A-Z0-9]{0,5})$/.exec(value))) return `US.${match[1]}`;
@@ -1475,12 +1482,14 @@ window.__ModuleLoader__.load({
     function codeOf(key) {
       const text = String(key);
       if (text === 'A50') return 'A50';
+      if (text.startsWith('FUT.')) return text.slice(4);
       return text.startsWith('US.') ? text.slice(3) : text.slice(2);
     }
 
     function marketOf(key) {
       const text = String(key);
       if (text === 'A50') return 'A50';
+      if (text.startsWith('FUT.')) return 'FUT';
       if (text.startsWith('US.')) return 'US';
       return text.slice(0, 2);
     }
@@ -1562,6 +1571,50 @@ window.__ModuleLoader__.load({
       return market === 'HK'
         ? value.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 })
         : value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    /**
+     * CNBC files the overnight (Blue Ocean) session under "pre". New York
+     * 20:00-04:00 is called 夜盘 here, and that print stands in for the last
+     * price while the regular session has none.
+     */
+    function extendedKind(extended) {
+      if (!extended) return null;
+      const match = /(\d{1,2}):(\d{2})\s*(AM|PM)/i.exec(String(extended.time ?? ''));
+      if (match) {
+        let hour = Number(match[1]) % 12;
+        if (/PM/i.test(match[3])) hour += 12;
+        if (hour >= 20 || hour < 4) return 'overnight';
+      }
+      return extended.session === 'pre' ? 'pre' : 'post';
+    }
+
+    function extendedLabel(t, extended) {
+      const kind = extendedKind(extended);
+      if (kind === 'overnight') return t('nightMarket');
+      return kind === 'pre' ? t('preMarket') : t('afterHours');
+    }
+
+    /** Regular last price, or the overnight print when the market is shut. */
+    function effectiveQuote(quote) {
+      if (quote && Number.isFinite(quote.price)) {
+        return {
+          price: quote.price,
+          changePct: Number.isFinite(quote.changePct) ? quote.changePct : null,
+          change: Number.isFinite(quote.change) ? quote.change : null,
+          fromExtended: false,
+        };
+      }
+      const extended = quote && quote.extended;
+      if (extended && Number.isFinite(extended.price)) {
+        return {
+          price: extended.price,
+          changePct: Number.isFinite(extended.changePct) ? extended.changePct : null,
+          change: Number.isFinite(extended.change) ? extended.change : null,
+          fromExtended: true,
+        };
+      }
+      return { price: null, changePct: null, change: null, fromExtended: false };
     }
 
     function fmtPct(value, digits = 2, withSign = true) {
@@ -1671,7 +1724,8 @@ window.__ModuleLoader__.load({
       const hongKong = allOf('HK');
       const us = allOf('US');
       const korea = allOf('KR');
-      const zone = us ? 'America/New_York' : (korea ? 'Asia/Seoul' : 'Asia/Shanghai');
+      const futures = allOf('FUT');
+      const zone = us || futures ? 'America/New_York' : (korea ? 'Asia/Seoul' : 'Asia/Shanghai');
 
       let parts;
       try {
@@ -1690,12 +1744,23 @@ window.__ModuleLoader__.load({
         return part ? part.value : '';
       };
       const weekday = get('weekday');
-      if (weekday === 'Sat' || weekday === 'Sun') {
-        return { label: t('marketWeekend'), tone: 'is-closed' };
-      }
       const hour = Number(get('hour')) % 24;
       const minute = Number(get('minute'));
       const total = (hour * 60) + minute;
+
+      // CME Globex: Sunday 18:00 to Friday 17:00 New York time, with a daily
+      // 17:00-18:00 maintenance break.
+      if (futures) {
+        if (weekday === 'Sat') return { label: t('marketWeekend'), tone: 'is-closed' };
+        if (weekday === 'Sun' && total < 18 * 60) return { label: t('marketWeekend'), tone: 'is-closed' };
+        if (weekday === 'Fri' && total >= 17 * 60) return { label: t('marketWeekend'), tone: 'is-closed' };
+        if (total >= 17 * 60 && total < 18 * 60) return { label: t('marketClosed'), tone: 'is-closed' };
+        return { label: t('marketOpen'), tone: 'is-open' };
+      }
+
+      if (weekday === 'Sat' || weekday === 'Sun') {
+        return { label: t('marketWeekend'), tone: 'is-closed' };
+      }
 
       if (us) {
         if (total >= 4 * 60 && total < (9 * 60) + 30) return { label: t('marketPre'), tone: 'is-pre' };
@@ -3498,10 +3563,17 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         saveTickerEnabled(tickerOn);
         const controller = new AbortController();
+        const payload = { action: tickerOn ? 'on' : 'off', codes };
+        if (tickerOn) {
+          // Start the pill on the stock the panel has selected, not on whatever
+          // position it kept from an earlier session.
+          const index = codes.indexOf(selected);
+          payload.index = index >= 0 ? index : 0;
+        }
         fetch('/plugins/stock-watch/ticker', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: tickerOn ? 'on' : 'off', codes }),
+          body: JSON.stringify(payload),
           signal: controller.signal,
         })
           .then((response) => response.json())
@@ -3517,6 +3589,23 @@ window.__ModuleLoader__.load({
           });
         return () => controller.abort();
       }, [codes, tickerOn]);
+
+      // While the pill runs, switching the selected card pins the pill to that
+      // stock. The pill's own ‹ › arrows still work: they only move the host
+      // index, which does not touch this selection.
+      useEffect(() => {
+        if (!tickerOn || !selected) return undefined;
+        const controller = new AbortController();
+        fetch('/plugins/stock-watch/ticker', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'select', code: selected }),
+          signal: controller.signal,
+        }).catch(() => {
+          // Pinning is best effort; the pill keeps its previous stock.
+        });
+        return () => controller.abort();
+      }, [selected, tickerOn]);
 
       useEffect(() => {
         if (!codes.includes(selected)) setSelected(codes[0] || '');
@@ -3751,8 +3840,9 @@ window.__ModuleLoader__.load({
     function StockCard({ code, market, entry, active, onSelect, onRemove, t }) {
       const quote = entry && entry.quote ? entry.quote : null;
       const name = entry && entry.name ? entry.name : t('loadingShort');
-      const price = quote && Number.isFinite(quote.price) ? quote.price : null;
-      const changePct = quote && Number.isFinite(quote.changePct) ? quote.changePct : null;
+      const effective = effectiveQuote(quote);
+      const price = effective.price;
+      const changePct = effective.changePct;
       const turnover = quote && Number.isFinite(quote.turnover) ? quote.turnover : null;
       const volume = quote && Number.isFinite(quote.volume) ? quote.volume : null;
       const bars = entry && Array.isArray(entry.bars) ? entry.bars : [];
@@ -3784,8 +3874,10 @@ window.__ModuleLoader__.load({
           ),
           extended
             ? h('div', { className: 'sw-ext' },
-                `${extended.session === 'pre' ? t('preMarket') : t('afterHours')} `,
-                h('span', { className: toneClass(extended.changePct) }, `${fmtPrice(extended.price, marketLabel)}  ${fmtPct(extended.changePct)}`),
+                h('span', null, `${extendedLabel(t, extended)}${effective.fromExtended && extended.time ? ` ${extended.time}` : ''} `),
+                effective.fromExtended
+                  ? null
+                  : h('span', { className: toneClass(extended.changePct) }, `${fmtPrice(extended.price, marketLabel)}  ${fmtPct(extended.changePct)}`),
               )
             : null,
           h(Sparkline, { bars, up: changePct == null ? true : changePct >= 0 }),
@@ -3897,15 +3989,10 @@ window.__ModuleLoader__.load({
       const zoomIn = () => setViewCount(Math.max(15, Math.round(visibleCount / 1.5)));
       const zoomOut = () => setViewCount(Math.min(Math.max(60, total || 300), Math.round(visibleCount * 1.5)));
       const lastBar = bars.length > 0 ? bars[bars.length - 1] : null;
-      const price = quote && Number.isFinite(quote.price)
-        ? quote.price
-        : (analysis && Number.isFinite(analysis.price) ? analysis.price : (lastBar ? lastBar.close : null));
-      const changePct = quote && Number.isFinite(quote.changePct)
-        ? quote.changePct
-        : (lastBar && Number.isFinite(lastBar.changePct) ? lastBar.changePct : null);
-      const change = quote && Number.isFinite(quote.change)
-        ? quote.change
-        : (lastBar && Number.isFinite(lastBar.change) ? lastBar.change : null);
+      const effective = effectiveQuote(quote);
+      const price = effective.price ?? (analysis && Number.isFinite(analysis.price) ? analysis.price : (lastBar ? lastBar.close : null));
+      const changePct = effective.changePct ?? (lastBar && Number.isFinite(lastBar.changePct) ? lastBar.changePct : null);
+      const change = effective.change ?? (lastBar && Number.isFinite(lastBar.change) ? lastBar.change : null);
       const date = analysis?.lastDate || (lastBar ? lastBar.date : null);
 
       const stats = [
@@ -3972,8 +4059,10 @@ window.__ModuleLoader__.load({
           quote && fmtQuoteTime(quote.quoteTime) ? h('span', null, `${t('quoteTime')} ${fmtQuoteTime(quote.quoteTime)}`) : null,
           quote && quote.extended
             ? h('span', { className: toneClass(quote.extended.changePct) },
-                `${quote.extended.session === 'pre' ? t('preMarket') : t('afterHours')} `,
-                `${fmtPrice(quote.extended.price, entry.market)} ${fmtPct(quote.extended.changePct)}`)
+                `${extendedLabel(t, quote.extended)} `,
+                effective.fromExtended
+                  ? (quote.extended.time ?? '')
+                  : `${fmtPrice(quote.extended.price, entry.market)} ${fmtPct(quote.extended.changePct)}`)
             : null,
         ),
         warning ? h('div', { className: 'sw-notice' }, h('span', null, warning)) : null,
